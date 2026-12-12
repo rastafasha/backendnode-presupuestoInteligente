@@ -63,7 +63,7 @@ const enviarCorreoPropuesta = async (usuarioId, destino, nombreCliente, producto
                         <hr style="border: 0; border-top: 1px solid #eaeaea; margin: 24px 0;">
                         <p style="margin-bottom: 0;">Quedamos totalmente a tu disposición para formalizar la orden o aclarar cualquier duda técnica.</p>
                         <p style="margin-top: 5px;">Saludos cordiales,</p>
-                        <p style="color: #1a73e8; font-weight: bold; margin: 0;">${usuario.username || 'Tu Sistema Inteligente de Ventas'}</p>
+                        <p style="color: #1a73e8; font-weight: bold; margin: 0;">${usuario.username || 'Presupuesto Inteligente App'}</p>
                     </div>
                 </div>
             `

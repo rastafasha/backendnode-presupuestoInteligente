@@ -14,6 +14,7 @@ const enviarPropuestaManual = async (req, res) => {
     const {
         cotizacionId,
         canalEnvio,
+        correoDestino,
         // 🌟 Capturamos el nuevo array estructurado con los checkboxes de Angular
         ofertasElegidas,
         // Mantener propiedades sueltas por si usas algún botón individual antiguo
@@ -98,22 +99,33 @@ const enviarPropuestaManual = async (req, res) => {
         }
 
         // --- CANAL DE ENVÍO: CORREO (GMAIL) ---
+                // --- CANAL DE ENVÍO: CORREO (GMAIL) ---
         else if (canalEnvio === 'correo') {
-            if (!cliente.correo) {
+            const emailFinal = (correoDestino || cliente.correo || '').trim();
+
+            if (!emailFinal) {
                 return res.status(400).json({ ok: false, msg: 'Este cliente no posee un correo electrónico registrado.' });
+            }
+
+            // Si el cliente no tenía correo en su ficha CRM, lo guardamos automáticamente
+            if (!cliente.correo && emailFinal) {
+                cliente.correo = emailFinal;
+                await cliente.save();
             }
 
             // Limpiamos los asteriscos de formato de WhatsApp para que el cuerpo del email sea plano y elegante
             const textoLimpioEmail = lineasProductosText.replace(/\*/g, '');
 
             await enviarCorreoPropuesta(
-                cliente.correo,
+                cotizacion.usuarioId || req.uid,
+                emailFinal,
                 cliente.nombre,
                 textoLimpioEmail,
                 precioFinalVentaAcumulado
             );
-            console.log(`📧 [GMAIL CONSOLIDADO]: Propuesta enviada con éxito a ${cliente.correo}`);
+            console.log(`📧 [GMAIL CONSOLIDADO]: Propuesta enviada con éxito a ${emailFinal}`);
         }
+
 
         else {
             return res.status(400).json({ ok: false, msg: 'Canal de envío no válido configurado.' });
@@ -148,19 +160,31 @@ const enviarPropuestaManual = async (req, res) => {
     }
 };
 
-// Procesar el mensaje entrante (esta función la llamará el evento de WhatsApp)
 
 // Procesar el mensaje entrante (Llamado por los eventos reactivos de GMAIL IMAP o WhatsApp)
 const procesarSolicitudEntrante = async (payload, io) => {
     // Recibimos los metadatos puros consolidados desde los oyentes
-    const { nombreCliente, telefono, correo, mensajeOriginal, canalEntrada, tituloAsunto, fechaOriginal } = payload;
+    const { usuarioId, nombreCliente, telefono, correo, mensajeOriginal, canalEntrada, tituloAsunto, fechaOriginal } = payload;
 
     try {
-        console.log('🧠 [IA]: Enviando mensaje a Gemini para extracción estructurada...');
+         console.log('🧠 [IA]: Enviando mensaje a Gemini para extracción estructurada...');
         const analisisIA = await analizarMensajeCotizacion(mensajeOriginal);
 
-        const nombreFinal = analisisIA.nombreExtraido && analisisIA.nombreExtraido.trim() !== ''
-            ? analisisIA.nombreExtraido
+        // 🌟 FILTRO DE NOMBRES GENÉRICOS (Evita que "Cliente Nuevo" pise el pushname de WhatsApp)
+        const nombresGenericos = [
+            'cliente nuevo', 
+            'cliente whatsapp', 
+            'cliente por whatsapp', 
+            'cliente por correo', 
+            'sin nombre'
+        ];
+
+        const iaTieneNombreReal = analisisIA.nombreExtraido &&
+            !nombresGenericos.includes(analisisIA.nombreExtraido.toLowerCase().trim()) &&
+            !/^\+?\d[\d\s-]+$/.test(analisisIA.nombreExtraido.trim());
+
+        const nombreFinal = iaTieneNombreReal
+            ? analisisIA.nombreExtraido.trim()
             : nombreCliente;
 
         // =========================================================================
@@ -211,14 +235,17 @@ const procesarSolicitudEntrante = async (payload, io) => {
 
         // 1. CRM: Buscar o crear cliente actualizando su ficha comercial con datos finos de la IA
         let cliente = null;
+        // 1. Buscar el cliente dentro de la cartera de ESTE usuario
         if (telefonoNormalizado) {
-            cliente = await Cliente.findOne({ telefono: telefonoNormalizado }); // Búsqueda exacta limpia
+            cliente = await Cliente.findOne({ usuarioId, telefono: telefonoNormalizado });
         } else if (correoFinal) {
-            cliente = await Cliente.findOne({ correo: correoFinal });
+            cliente = await Cliente.findOne({ usuarioId, correo: correoFinal });
         }
 
+        // 2. Si no existe, crearlo incluyendo usuarioId
         if (!cliente) {
             cliente = new Cliente({
+                usuarioId,
                 nombre: nombreFinal,
                 telefono: telefonoNormalizado, // Guarda el número estandarizado limpio
                 correo: correoFinal,
@@ -228,6 +255,22 @@ const procesarSolicitudEntrante = async (payload, io) => {
             console.log(`👤 [CRM EXITO]: Nuevo cliente registrado: ${nombreFinal}`);
         } else {
             let requiereActualizacion = false;
+
+            // 🌟 ACTUALIZAR NOMBRE SI ERA GENÉRICO O SI GEMINI EXTRAJO UNO REAL
+            const nombresGenericos = ['cliente nuevo', 'cliente whatsapp', 'cliente por correo', 'sin nombre'];
+            const nombreActualEsGenerico = !cliente.nombre ||
+                nombresGenericos.includes(cliente.nombre.toLowerCase().trim()) ||
+                /^\+?\d+$/.test(cliente.nombre.trim()); // Si el nombre guardado era solo un número
+
+            const nuevoNombreValido = nombreFinal &&
+                !nombresGenericos.includes(nombreFinal.toLowerCase().trim()) &&
+                !/^\+?\d+$/.test(nombreFinal.trim());
+
+            if (nombreActualEsGenerico && nuevoNombreValido && cliente.nombre !== nombreFinal) {
+                cliente.nombre = nombreFinal;
+                requiereActualizacion = true;
+            }
+
             if (!cliente.telefono && telefonoNormalizado) { cliente.telefono = telefonoNormalizado; requiereActualizacion = true; }
             if (!cliente.correo && correoFinal) { cliente.correo = correoFinal; requiereActualizacion = true; }
             if ((!cliente.empresa || cliente.empresa === 'Particular') && analisisIA.empresa && analisisIA.empresa !== 'Particular') {
@@ -259,12 +302,18 @@ const procesarSolicitudEntrante = async (payload, io) => {
             resumenProductos = `Solicitud de Equipos de Tecnología (${canalEntrada})`;
         }
 
+        const asuntoFinal = tituloAsunto && tituloAsunto.trim() !== ''
+            ? tituloAsunto
+            : `Solicitud ${canalEntrada === 'whatsapp' ? 'WhatsApp' : 'Correo'} - ${nombreFinal}`;
+
+
         // 3. PERSISTENCIA EN MONGO: Guardamos la cotización de forma segura
         const nuevaCotizacion = new Cotizacion({
+            usuarioId, 
             clienteId: cliente._id,
-            tituloAsunto: tituloAsunto || `Presupuesto: ${resumenProductos.substring(0, 30)}...`,
+            tituloAsunto: asuntoFinal,
             fechaRecepcionOriginal: fechaOriginal || new Date(),
-            productoSolicitado: resumenProductos, // ✅ Validado y blindado contra strings vacíos
+            productoSolicitado: resumenProductos,
             articulosDetallados: analisisIA.productosLista && analisisIA.productosLista.length > 0
                 ? analisisIA.productosLista
                 : [{ cantidad: 1, productoDetalle: mensajeOriginal.substring(0, 50) }],
@@ -276,6 +325,7 @@ const procesarSolicitudEntrante = async (payload, io) => {
 
         // Alerta histórica para la campana de notificaciones de Angular
         const alertaHistorica = new Notificacion({
+            usuarioId, 
             titulo: `📦 ${nuevaCotizacion.tituloAsunto}`,
             mensaje: `${cliente.nombre} solicitó: ${resumenProductos}`,
             tipo: 'ANALISIS_COMPLETADO',

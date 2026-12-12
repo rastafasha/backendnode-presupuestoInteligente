@@ -10,7 +10,7 @@ const analizarMensajeCotizacion = async (textoMensaje) => {
     try {
         // Habilitamos v1beta para soportar responseSchema con JSON mode de forma estable
         const modelo = ai.getGenerativeModel(
-            { model: 'gemini-2.5-flash' },
+            { model: 'gemini-3.5-flash-lite' },
             { apiVersion: 'v1beta' }
         );
 

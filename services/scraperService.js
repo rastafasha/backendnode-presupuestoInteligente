@@ -4,72 +4,119 @@ const { GoogleGenerativeAI } = require('@google/generative-ai');
 const ai = new GoogleGenerativeAI(process.env.GEMINI_API_KEY);
 
 /**
- * Busca proveedores, precios y enlaces web en bloque para mitigar el límite 429 de la cuota gratuita.
+ * Normaliza enlaces de Instagram/TikTok asegurando que incluyan el usuario si fue extraído.
+ */
+const normalizarUrl = (urlRaw, nombreProveedor, productoFallback) => {
+    let url = (urlRaw || '').trim();
+    const nombre = (nombreProveedor || '').trim();
+
+    // Si por error quedó alguna llave literal sin interpolar
+    if (!url || url.includes('{') || url.includes('}')) {
+        const slug = encodeURIComponent(productoFallback || 'producto').replace(/%20/g, '-');
+        return `https://mercadolibre.com.ve/{slug}`;
+    }
+
+    const matchHandle = nombre.match(/@([a-zA-Z0-9._]+)/) || url.match(/@([a-zA-Z0-9._]+)/);
+    const usuarioLimpio = matchHandle ? matchHandle[1] : null;
+
+    if (url.includes('instagram.com') && /^https?:\/\/(www\.)?instagram\.com\/?$/i.test(url) && usuarioLimpio) {
+        return `https://instagram.com/{usuarioLimpio}`;
+    }
+
+    if (url.includes('tiktok.com') && /^https?:\/\/(www\.)?tiktok\.com\/?$/i.test(url) && usuarioLimpio) {
+        return `https://tiktok.com/{usuarioLimpio}`;
+    }
+
+    return url;
+};
+/**
+ * Busca proveedores, los mejores precios y enlaces reales (Mercado Libre, Web, IG, TikTok).
  * @param {Array} listaProductos - Array con objetos [{cantidad, productoDetalle}, ...]
  */
 const buscarProveedoresWeb = async (listaProductos) => {
-    try {
-        // Formateamos los productos en un string limpio para el agente
-        const productosString = listaProductos.map(p => `${p.cantidad}x ${p.productoDetalle}`).join(', ');
-        console.log(`🔎 [GEMINI SEARCH]: Buscando proveedores consolidados para: [${productosString}]...`);
+    const productoPrincipal = (listaProductos && listaProductos.length > 0)
+        ? listaProductos[0].productoDetalle
+        : 'Artículo solicitado';
 
-        const modelo = ai.getGenerativeModel(
-            { model: 'gemini-2.5-flash' },
+    try {
+        const productosString = listaProductos.map(p => `${p.cantidad}x ${p.productoDetalle}`).join(', ');
+        console.log(`🔎 [GEMINI SEARCH]: Buscando mejores precios en Mercado Libre, Web y Redes para: [${productosString}]...`);
+
+        // Usamos gemini-2.5-flash-lite para evitar el límite 429 de gemini-2.5-flash
+        const modeloBusqueda = ai.getGenerativeModel(
+            { model: 'gemini-3.5-flash-lite' },
             { apiVersion: 'v1beta' }
         );
 
-        // --- FASE 1: NAVEGACIÓN EN BLOQUE (Consume 1 sola petición) ---
         const promptBusqueda = `
-            Actúa como un agente experto en compras globales y Social Commerce.
-            Tengo un cliente solicitando el siguiente lote de requerimientos comerciales:
+            Actúa como un especialista en compras en Venezuela y Latinoamérica.
+            Necesito cotizar los siguientes artículos al precio MÁS BARATO posible:
             """
             ${productosString}
             """
             
-            Investiga en Google tiendas en línea, distribuidores oficiales, marketplaces o perfiles comerciales activos de Instagram/TikTok que comercialicen estos artículos.
-            Extrae de forma obligatoria exactamente 3 o 4 opciones de proveedores distintos que encuentres disponibles en los resultados de búsqueda web.
-            Para cada opción, redacta de forma libre y detallada:
-            - Nombre del distribuidor o cuenta de red social.
-            - El precio estimado (en dólares USD) del artículo o lote de referencia.
-            - La URL completa o enlace directo verificado del sitio o perfil social.
+            Busca en Google resultados reales en:
+            1. **Mercado Libre Venezuela** (mercadolibre.com.ve / https://mercadolibre.com.ve)
+            2. **Tiendas online y distribuidores locales o internacionales**
+            3. **Cuentas comerciales de Instagram y TikTok** (incluyendo su @usuario exacto)
+
+            Extrae 4 opciones distintas ordenadas de la más barata a la más cara.
+            Para cada opción indica:
+            - Nombre de la tienda o @usuario.
+            - Precio unitario exacto en dólares (USD).
+            - Enlace directo completo (URL real encontrada).
+            - Producto al que corresponde.
         `;
 
-        const resultadoBusqueda = await modelo.generateContent({
+        const resultadoBusqueda = await modeloBusqueda.generateContent({
             contents: [{ role: 'user', parts: [{ text: promptBusqueda }] }],
             tools: [{ googleSearch: {} }]
         });
 
         const textoCrudoDeInternet = resultadoBusqueda.response.text();
-        console.log(`🧠 [GEMINI SEARCH]: Datos comerciales recopilados. Estructurando JSON final...`);
 
+        // Extraemos los enlaces reales verificados del Grounding de Google Search
+        const chunks = resultadoBusqueda.response.candidates?.[0]?.groundingMetadata?.groundingChunks || [];
+        const enlacesRealesGoogle = chunks
+            .map(c => c.web ? `- ${c.web.title}: ${c.web.uri}` : null)
+            .filter(Boolean)
+            .join('\n');
 
-        // --- FASE 2: PARSER SEGURO (Consume la 2da petición) ---
+        console.log(`🧠 [GEMINI SEARCH]: Datos recopilados (${chunks.length} fuentes web). Estructurando JSON...`);
+
+        // Pausa breve de 1.5s para cuidar el RPM
+        await new Promise(resolve => setTimeout(resolve, 1500));
+
         const promptParser = `
-            Tu única tarea es tomar los siguientes resultados de búsqueda web crudos y estructurarlos estrictamente en el formato JSON de proveedores solicitado por el CRM.
+            Convierte los resultados de búsqueda en un array JSON siguiendo estrictamente el esquema.
+            Usa los ENLACES VERIFICADOS DE GOOGLE cuando coincidan con la tienda o publicación de Mercado Libre.
+            Si una fuente es Instagram o TikTok, asegúrate de que urlOrigen tenga el formato "https://instagram.com" o "https://tiktok.com".
 
-            RESULTADOS DE BÚSQUEDA A REFACTORIZAR:
+            RESULTADOS DE BÚSQUEDA:
             """
             ${textoCrudoDeInternet}
             """
+
+            ENLACES VERIFICADOS DE GOOGLE:
+            """
+            ${enlacesRealesGoogle}
+            """
         `;
 
-        const resultadoFinalJson = await modelo.generateContent({
+        const resultadoFinalJson = await modeloBusqueda.generateContent({
             contents: [{ role: 'user', parts: [{ text: promptParser }] }],
             generationConfig: {
                 responseMimeType: 'application/json',
                 responseSchema: {
                     type: 'ARRAY',
-                    description: 'Colección de alternativas comerciales validadas.',
                     items: {
                         type: 'OBJECT',
                         properties: {
-                            nombreProveedor: { type: 'STRING', description: 'Nombre de la tienda, distribuidor o plataforma.' },
-                            precioCosto: { type: 'NUMBER', description: 'Precio del producto como número flotante o entero.' },
-                            urlOrigen: { type: 'STRING', description: 'URL completa del sitio web o perfil social encontrado.' },
-                            contactoProveedor: { type: 'STRING', description: 'Texto descriptivo fijo: "Disponible en sitio web".' },
-
-                            // 🌟 NUEVA PROPIEDAD DE VINCULACIÓN:
-                            productoAsociado: { type: 'STRING', description: 'Nombre simplificado o id del artículo al que pertenece este precio (Ej: "iphone 14 pro 250gb").' }
+                            nombreProveedor: { type: 'STRING' },
+                            precioCosto: { type: 'NUMBER' },
+                            urlOrigen: { type: 'STRING' },
+                            contactoProveedor: { type: 'STRING' },
+                            productoAsociado: { type: 'STRING' }
                         },
                         required: ['nombreProveedor', 'precioCosto', 'urlOrigen', 'contactoProveedor', 'productoAsociado'],
                     }
@@ -77,44 +124,33 @@ const buscarProveedoresWeb = async (listaProductos) => {
             }
         });
 
-        const proveedoresFormateados = JSON.parse(resultadoFinalJson.response.text());
-        console.log(`✅ [GEMINI SEARCH]: Éxito. Reducido el consumo a solo 2 peticiones. Inyectando ${proveedoresFormateados.length} filas.`);
+        let proveedoresFormateados = JSON.parse(resultadoFinalJson.response.text());
+
+        proveedoresFormateados = proveedoresFormateados
+            .map(item => ({
+                ...item,
+                urlOrigen: normalizarUrl(item.urlOrigen, item.nombreProveedor, item.productoAsociado || productoPrincipal)
+            }))
+            .sort((a, b) => (a.precioCosto || 0) - (b.precioCosto || 0));
+
+        console.log(`✅ [GEMINI SEARCH]: Éxito. ${proveedoresFormateados.length} ofertas ordenadas por menor precio.`);
         return proveedoresFormateados;
 
     } catch (error) {
-       console.error('❌ [GEMINI SEARCH ERROR]: Error o cuota excedida, activando red de seguridad:', error.message);
+        console.error('❌ [GEMINI SEARCH ERROR]: Falló búsqueda IA, generando enlace limpio de Mercado Libre:', error.message);
 
-        // 🌟 CAPTURA DINÁMICA: Tomamos el primer producto de la lista como ancla para el Fallback
-        const productoPorDefecto = (listaProductos && listaProductos.length > 0) 
-            ? listaProductos[0].productoDetalle 
-            : 'mac book pro desde m1 a m4 de 1tb';
+        // Slug limpio con guiones para Mercado Libre Venezuela (ej: teclado-macbook-pro)
+        const slugMl = encodeURIComponent(productoPrincipal.toLowerCase().trim()).replace(/%20/g, '-');
 
-        // Red de seguridad blindada para que Angular pueda mapear y filtrar correctamente en el Step 2
         return [
-            { 
-                nombreProveedor: 'Distribuidor Local Tech', 
-                precioCosto: 1250.00, 
-                urlOrigen: 'https://instagram.com', 
-                contactoProveedor: 'Disponible en sitio web',
-                productoAsociado: productoPorDefecto // ✅ Inyectado para reparar el filtro de Angular
-            },
-            { 
-                nombreProveedor: 'Mayorista Apple Express', 
-                precioCosto: 1190.50, 
-                urlOrigen: 'https://google.com', 
-                contactoProveedor: 'Disponible en sitio web',
-                productoAsociado: productoPorDefecto // ✅ Inyectado para reparar el filtro de Angular
-            },
-            { 
-                nombreProveedor: 'Tienda Online Digital', 
-                precioCosto: 1220.99, 
-                urlOrigen: 'https://tiktok.com', 
-                contactoProveedor: 'Disponible en sitio web',
-                productoAsociado: productoPorDefecto // ✅ Inyectado para reparar el filtro de Angular
+            {
+                nombreProveedor: 'Mercado Libre Venezuela (Ver ofertas)',
+                precioCosto: 0,
+                urlOrigen: `https://mercadolibre.com.ve/{slugMl}`,
+                contactoProveedor: 'Mercado Libre',
+                productoAsociado: productoPrincipal
             }
         ];
-
-        
     }
 };
 

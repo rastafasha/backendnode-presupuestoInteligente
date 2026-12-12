@@ -30,7 +30,7 @@ router.put('/editar/:id', [
     validarCampos
 ], actualizarCliente);
 
-router.delete('/borrar/:id',  eliminarCliente);
+router.delete('/borrar/:id', validarJWT,  eliminarCliente);
 
 
 module.exports = router;

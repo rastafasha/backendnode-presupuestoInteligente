@@ -99,7 +99,7 @@ const iniciarSesionUsuario = async (usuarioId) => {
                         request.continue();
                     }
                 });
-            } catch (error) {}
+            } catch (error) { }
         });
 
         // Eventos emitidos SOLO a la sala privada del usuario (ioInstance.to(uid))
@@ -127,13 +127,16 @@ const iniciarSesionUsuario = async (usuarioId) => {
         client.on('disconnected', async (reason) => {
             console.warn(`⚠️ [WHATSAPP (${uid})]: Desconectado:`, reason);
             ioInstance?.to(uid).emit('whatsapp-status', { estado: 'desconectado', detalle: reason });
-            try { await client.destroy(); } catch (e) {}
+            try { await client.destroy(); } catch (e) { }
             clientesWhatsapp.delete(uid);
         });
 
         // Oyente de mensajes entrantes vinculado al usuario dueño de este WhatsApp
         client.on('message', async (msg) => {
-            const textoMensaje = msg.body.toLowerCase();
+            // Ignorar mensajes de grupos o estados
+            if (msg.from.includes('@g.us') || msg.from === 'status@broadcast') return;
+
+            const textoMensaje = (msg.body || '').toLowerCase();
             const palabrasClave = [
                 'cotizacion', 'cotización', 'presupuesto', 'solicitud', 'cotizar', 'cotizame', 'precio'
             ];
@@ -141,16 +144,34 @@ const iniciarSesionUsuario = async (usuarioId) => {
             if (palabrasClave.some(palabra => textoMensaje.includes(palabra))) {
                 try {
                     const contacto = await msg.getContact();
-                    const nombreCliente = contacto.pushname || 'Cliente por WhatsApp';
-                    const telefonoEnvioCrudo = msg.from.replace('@c.us', '');
+
+                    // 1. Jerarquía segura para obtener el nombre real de WhatsApp
+                    const candidatosNombre = [
+                        contacto.name,          // Nombre guardado en la agenda del teléfono
+                        contacto.pushname,      // Nombre público de perfil de WhatsApp
+                        contacto.verifiedName,  // Nombre verificado de WhatsApp Business
+                        msg._data?.notifyName   // Metadato crudo del paquete entrante
+                    ];
+
+                    // Filtramos valores vacíos o que sean solo el número de teléfono
+                    const nombreValido = candidatosNombre.find(
+                        n => n && n.trim() !== '' && !/^\+?\d[\d\s-]+$/.test(n.trim())
+                    );
+
+                    const nombreCliente = nombreValido ? nombreValido.trim() : 'Cliente por WhatsApp';
+
+                    // 2. Obtener el número real (evitando IDs @lid si contacto.number está disponible)
+                    const numeroCrudo = contacto.number || msg.from.replace(/@(c\.us|lid)/g, '');
+                    const telefonoLimpio = numeroCrudo.replace(/\D/g, '');
 
                     const payloadInicial = {
-                        usuarioId: uid, // 🌟 Vinculado directamente al dueño de este WhatsApp
+                        usuarioId: uid,
                         nombreCliente,
-                        telefono: `+${telefonoEnvioCrudo}`,
+                        telefono: telefonoLimpio ? `+${telefonoLimpio}` : undefined,
                         mensajeOriginal: msg.body,
                         canalEntrada: 'whatsapp',
-                        tituloAsunto: `Mensaje de WhatsApp - ${nombreCliente}`,
+                        // Dejamos tituloAsunto vacío o dinámico para que cotizacionController use el nombre de Gemini
+                        tituloAsunto: nombreValido ? `WhatsApp - ${nombreCliente}` : '',
                         fechaOriginal: new Date()
                     };
 
@@ -160,6 +181,7 @@ const iniciarSesionUsuario = async (usuarioId) => {
                 }
             }
         });
+
 
         if (isProduction) {
             const nombreZipFantasma = `RemoteAuth-session-${clientIdUnico}.zip`;
@@ -197,9 +219,56 @@ const enviarMensajeWhatsApp = async (usuarioId, numero, mensaje) => {
     }
 };
 
+const sincronizarWhatsappUsuarioAhora = async (usuarioId) => {
+    const uid = usuarioId.toString();
+    const client = clientesWhatsapp.get(uid);
+
+    if (!client || !client.info || !client.info.wid) {
+        // Si no estaba levantado, lo inicializamos
+        await iniciarSesionUsuario(uid);
+        return { ok: false, msg: 'Iniciando sesión de WhatsApp. Intenta sincronizar en unos segundos.' };
+    }
+
+    let procesados = 0;
+    const chats = await client.getChats();
+    const chatsNoLeidos = chats.filter(c => c.unreadCount > 0 && !c.isGroup);
+
+    for (const chat of chatsNoLeidos) {
+        const mensajes = await chat.fetchMessages({ limit: chat.unreadCount });
+        for (const msg of mensajes) {
+            if (msg.fromMe) continue;
+            const texto = (msg.body || '').toLowerCase();
+            const palabrasClave = ['cotizacion', 'cotización', 'presupuesto', 'solicitud', 'cotizar', 'cotizame', 'precio'];
+
+            if (palabrasClave.some(p => texto.includes(p))) {
+                const contacto = await msg.getContact();
+                const nombreCliente = contacto.name || contacto.pushname || contacto.verifiedName || 'Cliente por WhatsApp';
+                const numeroLimpio = (contacto.number || msg.from.replace(/@(c\.us|lid)/g, '')).replace(/\D/g, '');
+
+                await procesarSolicitudEntrante({
+                    usuarioId: uid,
+                    nombreCliente,
+                    telefono: numeroLimpio ? `+${numeroLimpio}` : undefined,
+                    mensajeOriginal: msg.body,
+                    canalEntrada: 'whatsapp',
+                    tituloAsunto: `WhatsApp - ${nombreCliente}`,
+                    fechaOriginal: new Date(msg.timestamp * 1000)
+                }, ioInstance);
+
+                procesados++;
+            }
+        }
+        await chat.sendSeen(); // Marcar chat como leído para no reprocesarlo
+    }
+
+    return { ok: true, procesados };
+};
+
+
 module.exports = {
     setIoWhatsapp,
     iniciarSesionUsuario,
     enviarMensajeWhatsApp,
+    sincronizarWhatsappUsuarioAhora,
     getWhatsappClient: (usuarioId) => clientesWhatsapp.get(usuarioId?.toString())
 };

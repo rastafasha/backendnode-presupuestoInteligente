@@ -178,7 +178,7 @@ const actualizarCliente = async (req, res) => {
  */
 const eliminarCliente = async (req, res) => {
     try {
-        const esAdmin = req.role === 'SUPERADMIN' || req.role === 'ADMIN';
+        const esAdmin = req.role === 'SUPERADMIN' || req.role === 'ADMIN' || req.role === 'PARTNER';
         
         // Filtramos por _id y usuarioId para evitar que un usuario borre clientes de otro
         const filtro = esAdmin 
