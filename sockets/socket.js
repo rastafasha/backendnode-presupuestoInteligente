@@ -1,38 +1,70 @@
 // sockets/socket.js
+const { iniciarSesionUsuario, getWhatsappClient } = require('../config/whatsapp');
 
-// Recibimos 'io' desde el app.js principal para mantener la inyección global limpia
 module.exports = function(io) {
 
     io.on('connection', function(socket) {
         console.log('🔌 [WEBSOCKET]: Un panel de Angular se ha conectado con éxito.');
 
-        // Evento de desconexión estándar
-        socket.on('disconnect', function() {
-            console.log('❌ [WEBSOCKET]: Panel de Angular desconectado.');
+        // 🌟 1. SALA PRIVADA POR USUARIO (Aísla QR, notificaciones y cotizaciones)
+        socket.on('unirse-sala-usuario', function(usuarioId) {
+            if (!usuarioId) return;
+            const sala = usuarioId.toString();
+            socket.join(sala);
+            console.log(`👤 [WEBSOCKET]: Usuario [${sala}] unido a su sala privada.`);
         });
 
         // =========================================================================
-        // 💬 CONTROL DE FLUJO DE WHATSAPP (Sincronización de Sesión)
+        // 💬 CONTROL DE FLUJO DE WHATSAPP MULTIUSUARIO
         // =========================================================================
         
-        // Escucha si Angular solicita forzar un refresco del estado o QR de WhatsApp
-        socket.on('solicitar-estado-whatsapp', function() {
-            // El backend responderá emitiendo 'whatsapp-status' desde el config
-            console.log('📌 [WEBSOCKET]: Angular solicitó el estado actual de la pasarela.');
+        // Iniciar vinculación de WhatsApp cuando el usuario presiona "Conectar" en Angular
+        socket.on('iniciar-whatsapp-usuario', function(usuarioId) {
+            if (!usuarioId) return;
+            iniciarSesionUsuario(usuarioId.toString());
+        });
+
+        // Consultar el estado actual del cliente WhatsApp de ese usuario específico
+        socket.on('solicitar-estado-whatsapp', function(usuarioId) {
+            if (!usuarioId) return;
+            const uid = usuarioId.toString();
+            const client = getWhatsappClient(uid);
+
+            if (!client) {
+                socket.emit('whatsapp-status', { estado: 'desconectado' });
+                return;
+            }
+
+            if (client.pupPage && !client.pupPage.isClosed()) {
+                if (client.info && client.info.wid) {
+                    socket.emit('whatsapp-status', { estado: 'conectado' });
+                } else {
+                    socket.emit('whatsapp-status', { estado: 'esperando_qr' });
+                }
+            } else {
+                socket.emit('whatsapp-status', { estado: 'cargando' });
+            }
         });
 
         // =========================================================================
-        // 📋 EVENTOS RECIBIDOS DESDE EL FRONTEND (Opcionales para interactividad masiva)
+        // 📋 EVENTOS RECIBIDOS DESDE EL FRONTEND
         // =========================================================================
 
-        // Si un agente abre una cotización específica, avisa a los demás paneles para bloquearla
         socket.on('marcar-cotizacion-en-revision', function(data) {
-            socket.broadcast.emit('bloquear-fila-revision', data);
+            // Si viene usuarioId, solo avisa a los pestañas abiertas de ese mismo equipo/usuario
+            if (data?.usuarioId) {
+                socket.to(data.usuarioId.toString()).emit('bloquear-fila-revision', data);
+            } else {
+                socket.broadcast.emit('bloquear-fila-revision', data);
+            }
         });
 
-        // Si quieres mantener un canal de chat vivo o logs internos de desarrollo
         socket.on('log-operaciones', function(msg) {
             console.log('🛠️ [LOG FRONTEND]: ' + msg);
+        });
+
+        socket.on('disconnect', function() {
+            console.log('❌ [WEBSOCKET]: Panel de Angular desconectado.');
         });
     });
 };

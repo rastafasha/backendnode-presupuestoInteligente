@@ -3,6 +3,9 @@ const Usuario = require('../models/usuario');
 const Profile = require('../models/profile');
 const bcrypt = require('bcryptjs');
 const { generarJWT } = require('../helpers/jwt');
+const { encriptar } = require('../helpers/cryptoHelper');
+const { iniciarLectorUsuario, detenerLectorUsuario } = require('../config/correoEntrante');
+
 
 var nodemailer = require('nodemailer');
 var smtpTransport = require('nodemailer-smtp-transport');
@@ -162,67 +165,6 @@ const getUsuario = async (req, res = response) => {
 };
 
 
-const actualizarUAdmin = async (req, res = response) => {
-    //todo: validar token y comprobar si el usuario es correcto
-
-    const uid = req.params.id;
-
-    try {
-        const usuarioDB = await Usuario.findById(uid);
-        if (!usuarioDB) {
-            return res.status(404).json({
-                ok: false,
-                msg: 'No existe el usuario por ese id'
-            });
-        }
-
-        //actualizaciones
-        const { password, google, email, ...campos } = req.body;
-
-
-
-
-        if (usuarioDB.email !== email) {
-
-            const existeEmail = await Usuario.findOne({ email });
-            if (existeEmail) {
-                return res.status(400).json({
-                    ok: false,
-                    msg: 'Ya existe un usuario con ese email'
-                });
-            }
-        }
-
-        if (!usuarioDB.google) {
-
-            campos.email = email;
-
-        } else if (usuarioDB.email !== email) {
-            return res.status(400).json({
-                ok: false,
-                msg: 'Usuario de google no puede cambiar su correo'
-            });
-        }
-
-        //encriptar password
-        const salt = bcrypt.genSaltSync();
-        usuarioDB.password = bcrypt.hashSync(password, salt);
-
-        const usuarioActualizado = await Usuario.findByIdAndUpdate(uid, campos, { new: true });
-
-        res.json({
-            ok: true,
-            usuario: usuarioActualizado
-        });
-
-    } catch (error) {
-        console.log(error);
-        res.status(500).json({
-            ok: false,
-            msg: 'Error inesperado'
-        });
-    }
-};
 
 const actualizarUsuario = async (req, res = response) => {
     //todo: validar token y comprobar si el usuario es correcto
@@ -403,207 +345,57 @@ const borrarUsuario = async (req, res) => {
     }
 };
 
-const crearEditor = async (req, res = response) => {
-
-    const { email, password } = req.body;
-
-    const body = req.body;
-
+const actualizarConfigCorreo = async (req, res) => {
     try {
+        const uid = req.uid; // Viene de tu middleware validarJWT
+        const { activo, emailOperativo, appPassword, hostImap, puertoImap } = req.body;
 
-        const existeEmail = await Usuario.findOne({ email });
+        const usuario = await Usuario.findById(uid);
+        if (!usuario) return res.status(404).json({ ok: false, msg: 'Usuario no encontrado' });
 
-        if (existeEmail) {
-            return res.status(400).json({
-                ok: false,
-                msg: 'El correo ya está registrado'
-            })
+        // Limpieza automática del host IMAP antes de guardar
+        let hostLimpio = (hostImap || 'https://gmail.com')
+            .trim()
+            .toLowerCase()
+            .replace(/^https?:\/\//, '') // Quita http:// o https://
+            .replace(/\/.*$/, '');        // Quita cualquier ruta /...
+
+        // Si el usuario escribió solo "gmail.com", lo corregimos a "https://gmail.com"
+        if (hostLimpio === 'gmail.com') {
+            hostLimpio = 'https://gmail.com';
         }
 
-        const usuario = new Usuario({
-            username: body.username,
-            email: body.email,
-            role: 'PARTNER',
-        });
+        usuario.configCorreo = {
+            activo: activo ?? true,
+            emailOperativo: emailOperativo || usuario.configCorreo?.emailOperativo,
+            appPassword: appPassword ? encriptar(appPassword) : usuario.configCorreo?.appPassword,
+            hostImap: hostLimpio,
+            puertoImap: puertoImap || 993
+        };
 
-        //encriptar password
-        const salt = bcrypt.genSaltSync();
-        usuario.password = bcrypt.hashSync(password, salt);
-
-        //guardar usuario
         await usuario.save();
 
-        //generar el token - JWT
-        const token = await generarJWT(usuario.id);
+        // Encender o apagar el listener en tiempo real
+        if (usuario.configCorreo.activo) {
+            await iniciarLectorUsuario(usuario);
+        } else {
+            await detenerLectorUsuario(uid);
+        }
 
-        res.json({
-            ok: true,
-            usuario,
-            token
-        });
-
+        res.json({ ok: true, msg: 'Configuración de correo actualizada', usuario });
     } catch (error) {
-        console.log(error);
-        res.status(500).json({
-            ok: false,
-            msg: 'Error inesperado... revisar logs'
-        });
+        res.status(500).json({ ok: false, msg: 'Error al guardar configuración de correo' });
     }
-
-
 };
-
-const getAllEditores = (req, res) => {
-
-
-    Usuario.find({ role: 'PARTNER' }).exec((err, editores) => {
-        if (err) {
-            res.status(500).send({ message: 'Ocurrió un error en el servidor.' });
-        } else {
-            if (editores) {
-                res.status(200).send({ editores: editores });
-            } else {
-                res.status(500).send({ message: 'No se encontró ningun dato en esta sección.' });
-            }
-        }
-    });
-};
-
-function set_token_recovery(req, res) {
-    var email = req.params['email'];
-    const token = Math.floor(Math.random() * (999999 - 100000) + 100000);
-
-
-    var transporter = nodemailer.createTransport(smtpTransport({
-        host: "zlipmenu.com",
-        port: 465,
-        secure: true,
-        auth: {
-            user: process.env.USER_EMAIL,
-                pass: process.env.PASS_email
-        },
-        tls: {
-            rejectUnauthorized: false
-        }
-    }));
-
-    var mailOptions = {
-        from: env.USER_EMAIL,
-        to: email,
-        subject: 'Código de recuperación.',
-        text: 'Tu código de recuperacion es: ' + token
-    };
-
-
-    Usuario.findOne({ email: email }, (err, user) => {
-
-        if (err) {
-            res.status(500).send({ message: "Error en el servidor" });
-        } else {
-            if (user == null) {
-                res.status(500).send({ message: "El correo electrónico no se encuentra registrado, intente nuevamente." });
-            } else {
-                Usuario.findByIdAndUpdate({ _id: user._id }, { recovery_token: token }, (err, user_update) => {
-                    if (err) {
-
-                    } else {
-                        res.status(200).send({ data: user_update });
-
-                        transporter.sendMail(mailOptions, function (error, info) {
-                            if (error) {
-
-                            } else {
-                                console.log('Email sent: ' + info.response);
-                            }
-                        });
-                    }
-                })
-            }
-        }
-    });
-}
-
-function verify_token_recovery(req, res) {
-    var email = req.params['email'];
-    var codigo = req.params['codigo'];
-
-    Usuario.findOne({ email: email }, (err, user) => {
-        if (err) {
-            res.status(500).send({ message: "Error en el servidor" });
-        } else {
-            if (user.recovery_token == codigo) {
-                res.status(200).send({ data: true });
-            } else {
-                res.status(200).send({ data: false });
-            }
-        }
-    });
-}
-
-function change_password(req, res) {
-    var email = req.params['email'];
-    var params = req.body;
-    Usuario.findOne({ email: email }, (err, user) => {
-        if (err) {
-            res.status(500).send({ message: "Error en el servidor" });
-        } else {
-            if (user == null) {
-                res.status(500).send({ message: "El correo electrónico no se encuentra registrado, intente nuevamente." });
-            } else {
-                bcrypt.hash(params.password, null, null, function (err, hash) {
-                    Usuario.findByIdAndUpdate({ _id: user._id }, { password: hash }, (err, user_update) => {
-                        res.status(200).send({ data: user_update });
-                    });
-                });
-
-            }
-        }
-    });
-}
-
-
-
-function newest(req, res) {
-    Usuario.find().sort({ createdAt: -1 }).limit(4).exec((err, usuarios) => {
-        if (usuarios) {
-            res.status(200).send({ usuarios: usuarios });
-        }
-    });
-
-}
-
-
-const listarProfileUsuario = (req, res) => {
-    var id = req.params['_id'];
-    Usuario.find({ profile: id }, (err, usuario_data) => {
-        if (!err) {
-            if (usuario_data) {
-                res.status(200).send({ usuario: usuario_data });
-            } else {
-                res.status(500).send({ error: err });
-            }
-        } else {
-            res.status(500).send({ error: err });
-        }
-    }).populate('profile');
-}
-
 
 
 module.exports = {
     getUsuariosList,
     crearUsuarios,
-    crearEditor,
     actualizarUsuario,
-    actualizarUAdmin,
     borrarUsuario,
     getUsuario,
     getAllUsers,
-    set_token_recovery,
-    verify_token_recovery,
-    change_password,
-    newest,
-    getAllEditores,
-    listarProfileUsuario,
-    actualizarUsuarioRole
+    actualizarUsuarioRole,
+    actualizarConfigCorreo
 };

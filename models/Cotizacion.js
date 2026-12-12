@@ -15,7 +15,9 @@ const ProveedorSchema = new mongoose.Schema({
 
 const CotizacionSchema = new mongoose.Schema({
     clienteId: { type: mongoose.Schema.Types.ObjectId, ref: 'Cliente', required: true },
-    
+    usuarioId: { type: mongoose.Schema.Types.ObjectId, ref: 'Usuario', required: true },
+
+
     // Mantiene el string resumido compacto (ej: "1x Mac book, 1x iPhone...") para títulos rápidos en tablas
     productoSolicitado: { type: String, required: true }, 
     

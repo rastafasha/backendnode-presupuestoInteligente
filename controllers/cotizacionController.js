@@ -1,15 +1,15 @@
-const Cliente = require('../models/Cliente');
 const Cotizacion = require('../models/Cotizacion');
+const Cliente = require('../models/Cliente');
 const Notificacion = require('../models/Notificacion'); // Importar el nuevo esquema
 const { enviarNotificacionPushGlobal } = require('../routes/notipushRoutes');
 const { analizarMensajeCotizacion } = require('../services/geminiService');
 const { enviarCorreoPropuesta } = require('../services/mailService'); // Trae tu Nodemailer
 const { buscarProveedoresWeb } = require('../services/scraperService'); // 🌟 Importamos tu servicio de búsqueda
-const { enviarMensajeWhatsApp } = require('../config/whatsapp');  // Trae el cliente activo de whatsapp-web.js
 
 
 
 // Enviar la propuesta manual con ganancia calculada (Soporta individual y lote consolidado)
+
 const enviarPropuestaManual = async (req, res) => {
     const {
         cotizacionId,
@@ -65,6 +65,7 @@ const enviarPropuestaManual = async (req, res) => {
         // --- CANAL DE ENVÍO: WHATSAPP ---
         // --- CANAL DE ENVÍO: WHATSAPP (CONECTADO A TU MOTOR COMPLEJO) ---
         if (canalEnvio === 'whatsapp') {
+            const { enviarMensajeWhatsApp } = require('../config/whatsapp');
             if (!cliente.telefono) {
                 return res.status(400).json({ ok: false, msg: 'Este cliente no posee un número de teléfono registrado.' });
             }
@@ -82,7 +83,7 @@ const enviarPropuestaManual = async (req, res) => {
 
             // 🌟 INYECCIÓN MAESTRA: Usamos tu función con control de RAM e hilos de CPU
             // Pasamos un ID fijo para tu aplicación (ej: 'sistema-presupuestos') o el del operador
-            const idInstanciaSegura = 'presupuesto-inteligente';
+            const idInstanciaSegura = cotizacion.usuarioId || req.uid;
 
             const despachoExitoso = await enviarMensajeWhatsApp(idInstanciaSegura, numeroLimpio, plantillaWhatsapp);
 
@@ -304,8 +305,10 @@ const procesarSolicitudEntrante = async (payload, io) => {
         };
 
         // Emitimos los eventos asíncronos en tiempo real por los sockets unificados
-        io.emit('nueva-solicitud-entrante', dataParaFrontend);
-        io.emit('nueva-notificacion-campana', alertaHistorica);
+        if (usuarioId) {
+            io.to(usuarioId.toString()).emit('nueva-solicitud-entrante', dataParaFrontend);
+            io.to(usuarioId.toString()).emit('nueva-notificacion-campana', alertaHistorica);
+        }
 
         // 5. NOTIFICACIÓN PUSH WEB: Despachamos la alerta nativa al navegador del SuperAdmin
         const tituloNoti = `📦 Nueva Cotización Lista`;
@@ -350,9 +353,14 @@ const obtenerHistorialCotizaciones = async (req, res) => {
 const obtenerCotizacionesPorCliente = async (req, res) => {
     try {
         const { clienteId } = req.params;
+        const esAdmin = req.role === 'SUPERADMIN' || req.role === 'ADMIN';
 
-        // Buscamos solo las cotizaciones vinculadas a este cliente específico
-        const cotizaciones = await Cotizacion.find({ clienteId })
+        // Filtramos por clienteId y por el usuario dueño (salvo admins)
+        const filtro = esAdmin
+            ? { clienteId }
+            : { clienteId, usuarioId: req.uid };
+
+        const cotizaciones = await Cotizacion.find(filtro)
             .populate('clienteId')
             .sort({ fechaSolicitud: -1 });
 
@@ -369,6 +377,7 @@ const obtenerCotizacionesPorCliente = async (req, res) => {
         });
     }
 };
+
 
 
 const obtenerClientePorCotizacion = async (req, res) => {

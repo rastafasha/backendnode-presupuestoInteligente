@@ -4,7 +4,8 @@ const NotificacionSchema = new mongoose.Schema({
     // Título descriptivo y cuerpo del mensaje que se pintará en la campana
     titulo: { type: String, required: true },
     mensaje: { type: String, required: true },
-    
+    usuarioId: { type: mongoose.Schema.Types.ObjectId, ref: 'Usuario', required: true },
+
     // Estado de lectura para el contador dinámico de la campana
     leido: { type: Boolean, default: false },
     

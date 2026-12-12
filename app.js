@@ -6,7 +6,7 @@ const cors = require('cors');
 const path = require('path');
 const socketIO = require('socket.io');
 
-const { inicializarWhatsApp } = require('./config/whatsapp');
+const { setIoWhatsapp } = require('./config/whatsapp');
 const { inicializarLectorCorreos } = require('./config/correoEntrante'); 
 
 // Crear servidores
@@ -95,7 +95,7 @@ const startServer = async () => {
             
             // Inicializar pasarela de WhatsApp
             console.log('⏱️ Iniciando pasarela de WhatsApp en segundo plano...');
-            inicializarWhatsApp(io); 
+            setIoWhatsapp(io); 
 
             // 🔥 Inicializar pasarela de Gmail IMAP
             console.log('⏱️ Iniciando escucha de Gmail IMAP en segundo plano...');
