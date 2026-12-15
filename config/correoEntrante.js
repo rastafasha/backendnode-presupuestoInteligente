@@ -97,7 +97,7 @@ const iniciarLectorUsuario = async (usuario) => {
                     const remitentesIgnorados = [
                         'noreply', 'no-reply', 'donotreply', 'mailer-daemon',
                         'linkedin.com', 'facebookmail.com', 'instagram.com',
-                        'tiktok.com', 'google.com', 'mercadolibre.com', 'newsletter'
+                        'tiktok.com', 'google.com', 'mercadolibre.com', 'newsletter', 'updates-noreply'
                     ];
 
                     if (remitentesIgnorados.some(bloqueado => remitenteEmail.includes(bloqueado))) {

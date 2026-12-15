@@ -1,4 +1,4 @@
-const { Client, LocalAuth, RemoteAuth } = require('whatsapp-web.js');
+const { Client, LocalAuth, RemoteAuth, MessageMedia } = require('whatsapp-web.js');
 const { MongoStore } = require('wwebjs-mongo');
 const { procesarSolicitudEntrante } = require('../controllers/cotizacionController');
 const mongoose = require('mongoose');
@@ -198,7 +198,7 @@ const iniciarSesionUsuario = async (usuarioId) => {
 };
 
 // 3. Enviar mensaje usando el cliente específico del usuario
-const enviarMensajeWhatsApp = async (usuarioId, numero, mensaje) => {
+const enviarMensajeWhatsApp = async (usuarioId, numero, mensaje, imagenUrl = null) => {
     try {
         const uid = usuarioId.toString();
         const client = clientesWhatsapp.get(uid);
@@ -209,6 +209,20 @@ const enviarMensajeWhatsApp = async (usuarioId, numero, mensaje) => {
         }
 
         const whatsappJID = numero.includes('@c.us') ? numero : `${numero}@c.us`;
+
+        // Si viene una URL de imagen válida, intentamos enviarla con el presupuesto como caption
+        if (imagenUrl && typeof imagenUrl === 'string' && imagenUrl.startsWith('http')) {
+            try {
+                const media = await MessageMedia.fromUrl(imagenUrl, { unsafeMime: true });
+                await client.sendMessage(whatsappJID, media, { caption: mensaje });
+                console.log(`✅ [WHATSAPP CON IMAGEN (${uid})]: Propuesta visual enviada a [${whatsappJID}].`);
+                return true;
+            } catch (mediaError) {
+                console.warn(`⚠️ [WHATSAPP MEDIA (${uid})]: No se pudo cargar la imagen, enviando solo texto:`, mediaError.message);
+                // Continúa automáticamente al envío normal de texto
+            }
+        }
+
         await client.sendMessage(whatsappJID, mensaje);
 
         console.log(`✅ [WHATSAPP (${uid})]: Mensaje enviado a [${whatsappJID}].`);

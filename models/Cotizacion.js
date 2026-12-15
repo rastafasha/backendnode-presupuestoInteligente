@@ -13,6 +13,18 @@ const ProveedorSchema = new mongoose.Schema({
     contactoProveedor: { type: String }
 });
 
+// Sub-esquema opcional para las detecciones de Roboflow
+const DeteccionVisionSchema = new mongoose.Schema({
+    etiqueta: { type: String },     // Ej: 'laptop'
+    confianza: { type: Number },    // Ej: 89.5
+    coordenadas: {
+        x: Number,
+        y: Number,
+        width: Number,
+        height: Number
+    }
+}, { _id: false });
+
 const CotizacionSchema = new mongoose.Schema({
     clienteId: { type: mongoose.Schema.Types.ObjectId, ref: 'Cliente', required: true },
     usuarioId: { type: mongoose.Schema.Types.ObjectId, ref: 'Usuario', required: true },
@@ -37,6 +49,10 @@ const CotizacionSchema = new mongoose.Schema({
     porcentajeGanancia: { type: Number, default: 0 },
     precioFinalVenta: { type: Number, default: 0 },
     proveedorSeleccionadoId: { type: mongoose.Schema.Types.ObjectId }, 
+
+    // NUEVOS CAMPOS OPCIONALES PARA VISIÓN ARTIFICIAL
+    imagenAdjuntaUrl: { type: String, default: null },
+    deteccionesVision: [DeteccionVisionSchema],
     
     estado: { 
         type: String, 

@@ -5,6 +5,7 @@ const { enviarNotificacionPushGlobal } = require('../routes/notipushRoutes');
 const { analizarMensajeCotizacion } = require('../services/geminiService');
 const { enviarCorreoPropuesta } = require('../services/mailService'); // Trae tu Nodemailer
 const { buscarProveedoresWeb } = require('../services/scraperService'); // 🌟 Importamos tu servicio de búsqueda
+const { detectarArticulosConRoboflow } = require('../services/roboflowService');
 
 
 
@@ -29,6 +30,14 @@ const enviarPropuestaManual = async (req, res) => {
         if (!cotizacion) {
             return res.status(404).json({ ok: false, msg: 'La cotización solicitada no existe.' });
         }
+
+         // 1. PREPARACIÓN GENERAL DE IMÁGENES 
+        const imagenesParaEnvio = [
+            cotizacion.imagenAdjuntaUrl,
+            ...(cotizacion.proveedoresEncontrados || [])
+                .filter(p => p.imagenUrl)
+                .map(p => p.imagenUrl)
+        ].filter((url, index, self) => url && self.indexOf(url) === index).slice(0, 3);
 
         const cliente = cotizacion.clienteId;
         let precioFinalVentaAcumulado = 0;
@@ -63,18 +72,14 @@ const enviarPropuestaManual = async (req, res) => {
             lineasProductosText += `• *${item.articulo}* -> *$${precioVentaItem.toFixed(2)}*\n`;
         });
 
-        // --- CANAL DE ENVÍO: WHATSAPP ---
-        // --- CANAL DE ENVÍO: WHATSAPP (CONECTADO A TU MOTOR COMPLEJO) ---
+        // --- CANAL DE ENVÍO: WHATSAPP  ---
         if (canalEnvio === 'whatsapp') {
             const { enviarMensajeWhatsApp } = require('../config/whatsapp');
             if (!cliente.telefono) {
                 return res.status(400).json({ ok: false, msg: 'Este cliente no posee un número de teléfono registrado.' });
             }
 
-            // Formateamos el número limpio eliminando caracteres raros
             const numeroLimpio = cliente.telefono.replace(/\D/g, '');
-
-            // Construimos la plantilla con el desglose de productos checkeados de Angular
             const plantillaWhatsapp =
                 `¡Hola, *${cliente.nombre}*! 👋🌟\n\n` +
                 `Te saludamos de tu plataforma comercial. Con gusto te compartimos el presupuesto formal adaptado para tu solicitud:\n\n` +
@@ -82,11 +87,15 @@ const enviarPropuestaManual = async (req, res) => {
                 `📊 *PRECIO TOTAL NETO:* *$${precioFinalVentaAcumulado.toFixed(2)}*\n\n` +
                 `Quedamos totalmente atentos a tus comentarios para procesar tu orden de inmediato. ¡Que tengas un excelente día! 🚀`;
 
-            // 🌟 INYECCIÓN MAESTRA: Usamos tu función con control de RAM e hilos de CPU
-            // Pasamos un ID fijo para tu aplicación (ej: 'sistema-presupuestos') o el del operador
             const idInstanciaSegura = cotizacion.usuarioId || req.uid;
+            const imagenPrincipalWhatsapp = imagenesParaEnvio[0] || null;
 
-            const despachoExitoso = await enviarMensajeWhatsApp(idInstanciaSegura, numeroLimpio, plantillaWhatsapp);
+            const despachoExitoso = await enviarMensajeWhatsApp(
+                idInstanciaSegura,
+                numeroLimpio,
+                plantillaWhatsapp,
+                imagenPrincipalWhatsapp
+            );
 
             if (!despachoExitoso) {
                 return res.status(500).json({
@@ -97,6 +106,7 @@ const enviarPropuestaManual = async (req, res) => {
 
             console.log(`💬 [WHATSAPP MANUAL BLINDADO]: Propuesta enviada con éxito a ${cliente.telefono}`);
         }
+
 
         // --- CANAL DE ENVÍO: CORREO (GMAIL) ---
                 // --- CANAL DE ENVÍO: CORREO (GMAIL) ---
@@ -116,12 +126,15 @@ const enviarPropuestaManual = async (req, res) => {
             // Limpiamos los asteriscos de formato de WhatsApp para que el cuerpo del email sea plano y elegante
             const textoLimpioEmail = lineasProductosText.replace(/\*/g, '');
 
+            
+
             await enviarCorreoPropuesta(
                 cotizacion.usuarioId || req.uid,
                 emailFinal,
                 cliente.nombre,
                 textoLimpioEmail,
-                precioFinalVentaAcumulado
+                precioFinalVentaAcumulado,
+                imagenesParaEnvio
             );
             console.log(`📧 [GMAIL CONSOLIDADO]: Propuesta enviada con éxito a ${emailFinal}`);
         }
@@ -164,9 +177,41 @@ const enviarPropuestaManual = async (req, res) => {
 // Procesar el mensaje entrante (Llamado por los eventos reactivos de GMAIL IMAP o WhatsApp)
 const procesarSolicitudEntrante = async (payload, io) => {
     // Recibimos los metadatos puros consolidados desde los oyentes
-    const { usuarioId, nombreCliente, telefono, correo, mensajeOriginal, canalEntrada, tituloAsunto, fechaOriginal } = payload;
+    const { usuarioId, nombreCliente, telefono, correo, mensajeOriginal, 
+        canalEntrada, tituloAsunto, fechaOriginal, imagenUrl,      // 👈 Nuevo (opcional)
+        imagenBase64  } = payload;
 
     try {
+        let textoEnriquecido = mensajeOriginal || '';
+        let deteccionesGuardadas = []; // 👈 DECLARA ESTA VARIABLE AQUÍ
+
+        // =========================================================================
+        // 👁️ VISIÓN POR COMPUTADORA (ROBOFLOW)
+        // =========================================================================
+        if (imagenUrl || imagenBase64) {
+            try {
+                console.log('👁️ [ROBOFLOW]: Analizando imagen adjunta del cliente...');
+                const inputImagen = imagenUrl || imagenBase64;
+                const esUrl = Boolean(imagenUrl);
+
+                const resultadoVision = await detectarArticulosConRoboflow(inputImagen, esUrl, 0.60);
+
+                if (resultadoVision.ok && resultadoVision.totalDetectados > 0) {
+                    deteccionesGuardadas = resultadoVision.detecciones; // 👈 ASÍGNALA AQUÍ
+
+                    const resumenVisual = deteccionesGuardadas
+                        .map(d => `${d.etiqueta} (confianza: ${d.confianza}%)`)
+                        .join(', ');
+
+                    console.log(`✅ [ROBOFLOW]: Objetos detectados -> ${resumenVisual}`);
+                    textoEnriquecido += `\n[DETECCIÓN VISUAL EN IMAGEN ADJUNTA]: El sistema de visión artificial identificó: ${resumenVisual}.`;
+                }
+            } catch (visionError) {
+                console.warn('⚠️ [ROBOFLOW WARNING]: Continuando solo con texto:', visionError.message);
+            }
+        }
+        // =========================================================================
+
          console.log('🧠 [IA]: Enviando mensaje a Gemini para extracción estructurada...');
         const analisisIA = await analizarMensajeCotizacion(mensajeOriginal);
 
@@ -285,8 +330,15 @@ const procesarSolicitudEntrante = async (payload, io) => {
 
         // 2. SCRAPER: Búsqueda de proveedores en bloque optimizada para cuota gratuita (Free Tier)
         let todosLosProveedores = [];
+        let imagenFinalCotizacion = imagenUrl || null; // 👈 Declarada fuera del if para poder usarla abajo
+
         if (analisisIA.productosLista && analisisIA.productosLista.length > 0) {
             todosLosProveedores = await buscarProveedoresWeb(analisisIA.productosLista);
+
+            // Si el cliente no envió foto, tomamos la primera imagen referencial válida del scraper
+            if (!imagenFinalCotizacion) {
+                imagenFinalCotizacion = todosLosProveedores.find(p => p.imagenUrl)?.imagenUrl || null;
+            }
         }
 
         // 🌟 CANDADO ANTI-VALIDATION ERROR: Construimos el string y forzamos un Fallback si viene vacío
@@ -319,6 +371,8 @@ const procesarSolicitudEntrante = async (payload, io) => {
                 : [{ cantidad: 1, productoDetalle: mensajeOriginal.substring(0, 50) }],
             proveedoresEncontrados: todosLosProveedores,
             canalEntrada: canalEntrada,
+            imagenAdjuntaUrl: imagenUrl || null,
+            deteccionesVision: deteccionesGuardadas || [], // El array que devolvió roboflowService
             estado: todosLosProveedores.length > 0 ? 'listo_para_enviar' : 'pendiente_analisis'
         });
         await nuevaCotizacion.save();
@@ -350,6 +404,8 @@ const procesarSolicitudEntrante = async (payload, io) => {
             proveedoresEncontrados: nuevaCotizacion.proveedoresEncontrados,
             mensajeOriginal,
             canalEntrada,
+            imagenAdjuntaUrl: imagenFinalCotizacion,
+            deteccionesVision: deteccionesGuardadas || [],
             estado: nuevaCotizacion.estado,
             fecha: nuevaCotizacion.fechaSolicitud
         };

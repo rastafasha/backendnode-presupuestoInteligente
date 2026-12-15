@@ -9,8 +9,9 @@ const { desencriptar } = require('../helpers/cryptoHelper');
  * @param {string} nombreCliente - Nombre del destinatario.
  * @param {string} producto - Desglose de productos cotizados.
  * @param {number} precioFinal - Precio calculado con el margen de ganancia.
+ * @param {string|Array<string>} imagenes - (Opcional) URL única o array de URLs de imágenes de los artículos.
  */
-const enviarCorreoPropuesta = async (usuarioId, destino, nombreCliente, producto, precioFinal) => {
+const enviarCorreoPropuesta = async (usuarioId, destino, nombreCliente, producto, precioFinal, imagenes = []) => {
     try {
         // 1. Buscar la configuración de correo operativo del usuario
         const usuario = await Usuario.findById(usuarioId);
@@ -32,6 +33,28 @@ const enviarCorreoPropuesta = async (usuarioId, destino, nombreCliente, producto
 
         // Formatear saltos de línea del desglose para que se vean limpios en la tabla HTML
         const productoHtml = producto.replace(/\n/g, '<br>');
+
+        // 3. Normalizar imágenes (acepta un string único o un array de URLs válidas)
+        const listaImagenes = (Array.isArray(imagenes) ? imagenes : [imagenes])
+            .filter(url => typeof url === 'string' && url.startsWith('http'));
+
+        // Construir galería HTML solo si hay imágenes válidas
+        const bloqueImagenesHtml = listaImagenes.length > 0
+            ? `
+              <div style="margin: 20px 0; padding: 14px; background-color: #ffffff; border: 1px solid #e0e0e0; border-radius: 6px; text-align: center;">
+                  <p style="margin: 0 0 10px 0; font-size: 12px; font-weight: bold; color: #666; text-transform: uppercase; letter-spacing: 0.5px;">
+                      ${listaImagenes.length > 1 ? 'Imágenes Referenciales de los Artículos' : 'Imagen Referencial del Artículo'}
+                  </p>
+                  <div style="text-align: center;">
+                      ${listaImagenes.map(url => `
+                          <img src="${url}" 
+                               alt="Producto cotizado" 
+                               style="max-width: 160px; max-height: 140px; width: auto; height: auto; border-radius: 4px; border: 1px solid #eee; margin: 4px; display: inline-block; vertical-align: middle;" />
+                      `).join('')}
+                  </div>
+              </div>
+            `
+            : '';
 
         const opcionesCorreo = {
             from: `"${usuario.username || 'Departamento Comercial'}" <${emailRemitente}>`,
@@ -58,6 +81,8 @@ const enviarCorreoPropuesta = async (usuarioId, destino, nombreCliente, producto
                                 </tr>
                             </table>
                         </div>
+
+                        ${bloqueImagenesHtml}
                         
                         <p style="font-size: 14px; color: #666;">* Los precios publicados incluyen los costos logísticos operativos del mercado actual.</p>
                         <hr style="border: 0; border-top: 1px solid #eaeaea; margin: 24px 0;">
