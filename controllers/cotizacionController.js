@@ -173,7 +173,7 @@ const enviarPropuestaManual = async (req, res) => {
     }
 };
 
-
+const solicitudesEnProceso = new Set();
 // Procesar el mensaje entrante (Llamado por los eventos reactivos de GMAIL IMAP o WhatsApp)
 const procesarSolicitudEntrante = async (payload, io) => {
     // Recibimos los metadatos puros consolidados desde los oyentes
@@ -182,6 +182,14 @@ const procesarSolicitudEntrante = async (payload, io) => {
         imagenBase64  } = payload;
 
     try {
+        const claveUnica = `${usuarioId}_${canalEntrada}_${(mensajeOriginal || '').trim().substring(0, 60)}`;
+        if (solicitudesEnProceso.has(claveUnica)) {
+            console.log('⏭️ [ANTI-DUPLICADO]: Solicitud ya en proceso, ignorando evento repetido.');
+            return;
+        }
+        solicitudesEnProceso.add(claveUnica);
+        setTimeout(() => solicitudesEnProceso.delete(claveUnica), 15000); // Libera tras 15s
+        
         let textoEnriquecido = mensajeOriginal || '';
         let deteccionesGuardadas = []; // 👈 DECLARA ESTA VARIABLE AQUÍ
 
@@ -341,6 +349,33 @@ const procesarSolicitudEntrante = async (payload, io) => {
             }
         }
 
+        let articulosConImagen = [];
+
+        if (analisisIA.productosLista && analisisIA.productosLista.length > 0) {
+            todosLosProveedores = await buscarProveedoresWeb(analisisIA.productosLista);
+
+            // Vinculamos cada artículo detallado con la imagen encontrada en proveedores
+            articulosConImagen = analisisIA.productosLista.map(art => {
+                const nombreArt = (art.productoDetalle || '').toLowerCase().trim();
+                const matchProv = todosLosProveedores.find(p => {
+                    const prodProv = (p.productoAsociado || '').toLowerCase().trim();
+                    return p.imagenUrl && (prodProv === nombreArt || prodProv.includes(nombreArt) || nombreArt.includes(prodProv));
+                });
+
+                return {
+                    ...art,
+                    imagenUrl: matchProv?.imagenUrl || imagenUrl || ''
+                };
+            });
+
+            if (!imagenFinalCotizacion) {
+                imagenFinalCotizacion = articulosConImagen.find(a => a.imagenUrl)?.imagenUrl || null;
+            }
+        }
+
+        
+
+
         // 🌟 CANDADO ANTI-VALIDATION ERROR: Construimos el string y forzamos un Fallback si viene vacío
         let resumenProductos = '';
         if (analisisIA.productosLista && analisisIA.productosLista.length > 0) {
@@ -357,7 +392,7 @@ const procesarSolicitudEntrante = async (payload, io) => {
         const asuntoFinal = tituloAsunto && tituloAsunto.trim() !== ''
             ? tituloAsunto
             : `Solicitud ${canalEntrada === 'whatsapp' ? 'WhatsApp' : 'Correo'} - ${nombreFinal}`;
-
+        
 
         // 3. PERSISTENCIA EN MONGO: Guardamos la cotización de forma segura
         const nuevaCotizacion = new Cotizacion({
@@ -366,13 +401,13 @@ const procesarSolicitudEntrante = async (payload, io) => {
             tituloAsunto: asuntoFinal,
             fechaRecepcionOriginal: fechaOriginal || new Date(),
             productoSolicitado: resumenProductos,
-            articulosDetallados: analisisIA.productosLista && analisisIA.productosLista.length > 0
-                ? analisisIA.productosLista
-                : [{ cantidad: 1, productoDetalle: mensajeOriginal.substring(0, 50) }],
+            articulosDetallados: articulosConImagen.length > 0
+                ? articulosConImagen
+                : [{ cantidad: 1, productoDetalle: mensajeOriginal.substring(0, 50), imagenUrl: imagenUrl || '' }],
             proveedoresEncontrados: todosLosProveedores,
             canalEntrada: canalEntrada,
-            imagenAdjuntaUrl: imagenUrl || null,
-            deteccionesVision: deteccionesGuardadas || [], // El array que devolvió roboflowService
+            imagenAdjuntaUrl: imagenFinalCotizacion,
+            deteccionesVision: deteccionesGuardadas || [],
             estado: todosLosProveedores.length > 0 ? 'listo_para_enviar' : 'pendiente_analisis'
         });
         await nuevaCotizacion.save();

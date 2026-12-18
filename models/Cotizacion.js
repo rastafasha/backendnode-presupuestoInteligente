@@ -3,13 +3,16 @@ const mongoose = require('mongoose');
 // NUEVO: Sub-esquema para almacenar de forma exacta el desglose de productos que la IA extrae
 const ArticuloSolicitadoSchema = new mongoose.Schema({
     cantidad: { type: Number, default: 1 },
-    productoDetalle: { type: String, required: true }
+    productoDetalle: { type: String, required: true },
+    imagenUrl: { type: String, default: '' } // 👈 Opcional: por si guardas foto directa por artículo
 });
 
 const ProveedorSchema = new mongoose.Schema({
     nombreProveedor: { type: String, required: true },
     precioCosto: { type: Number, required: true },
     urlOrigen: { type: String },
+    imagenUrl: { type: String, default: '' },       // 👈 IMPRESCINDIBLE: evita que Mongoose la borre
+    productoAsociado: { type: String, default: '' }, // 👈 IMPRESCINDIBLE: conserva el vínculo con el artículo
     contactoProveedor: { type: String }
 });
 

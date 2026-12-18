@@ -9,4 +9,5 @@ whatsapp-session/
 whatsapp_auth_session/
 RemoteAuth-session-*.zip
 .cache/
-.env
+.DS_Store
+

@@ -8,28 +8,9 @@ const ai = new GoogleGenerativeAI(process.env.GEMINI_API_KEY);
  */
 const buscarImagenReferencialGratis = async (terminoProducto) => {
     try {
-        const apiUrl = 'https://' + ['commons', 'wikimedia', 'org'].join('.') + '/w/api.php';
-        const res = await axios.get(apiUrl, {
-            params: {
-                action: 'query',
-                generator: 'search',
-                gsrsearch: `filetype:bitmap ${terminoProducto}`,
-                gsrnamespace: 6,
-                gsrlimit: 1,
-                prop: 'imageinfo',
-                iiprop: 'url',
-                format: 'json'
-            },
-            headers: {
-                'User-Agent': 'PresupuestoInteligenteApp/1.0'
-            },
-            timeout: 4000
-        });
-
-        const pages = res.data?.query?.pages;
-        if (!pages) return '';
-        const firstPage = Object.values(pages)[0];
-        return firstPage?.imageinfo?.[0]?.url || '';
+        const query = encodeURIComponent(`${terminoProducto} producto`);
+        // Endpoint público de miniaturas de Bing Images (devuelve la imagen directa sin bloqueos CORS/User-Agent)
+        return `https://bing.net{query}&w=400&h=400&c=7&rs=1&p=0`;
     } catch (err) {
         return '';
     }
@@ -37,31 +18,72 @@ const buscarImagenReferencialGratis = async (terminoProducto) => {
 
 const normalizarUrl = (urlRaw, nombreProveedor, productoFallback) => {
     let url = (urlRaw || '').trim();
-    const nombre = (nombreProveedor || '').trim();
+    const nombre = (nombreProveedor || '').toLowerCase();
+    const producto = (productoFallback || 'producto').trim();
     const mlHost = ['listado', 'mercadolibre', 'com', 've'].join('.');
-    const slug = encodeURIComponent(productoFallback || 'producto').replace(/%20/g, '-');
+    const slugGuion = encodeURIComponent(producto.toLowerCase()).replace(/%20/g, '-');
+    const queryMas = encodeURIComponent(producto);
 
-    const matchHandle = nombre.match(/@([a-zA-Z0-9._]+)/) || url.match(/@([a-zA-Z0-9._]+)/);
+    const matchHandle = (nombreProveedor || '').match(/@([a-zA-Z0-9._]+)/) || url.match(/@([a-zA-Z0-9._]+)/);
     const usuarioLimpio = matchHandle ? matchHandle[1] : null;
 
-    if (url.includes('instagram.com') || nombre.toLowerCase().includes('instagram')) {
-        if (usuarioLimpio) return 'https://instagram.com' + usuarioLimpio;
+    // 1. Instagram
+    if (url.includes('instagram.com') || nombre.includes('instagram')) {
+        if (usuarioLimpio) return `https://instagram.com/${usuarioLimpio}/`;
         if (url.startsWith('http')) return url;
-        return 'https://instagram.com' + slug.replace(/-/g, '');
+        return `https://instagram.com/${slugGuion.replace(/-/g, '')}/`;
     }
 
-    if (url.includes('tiktok.com') || nombre.toLowerCase().includes('tiktok')) {
-        if (usuarioLimpio) return 'https://tiktok.com@' + usuarioLimpio;
+    // 2. TikTok
+    if (url.includes('tiktok.com') || nombre.includes('tiktok')) {
+        if (usuarioLimpio) return `https://tiktok.com/${usuarioLimpio}`;
         if (url.startsWith('http')) return url;
-        return 'https://tiktok.com' + encodeURIComponent(productoFallback || 'producto');
+        return `https://tiktok.com/${queryMas}`;
     }
 
-    if (!url || url.includes('{') || url.includes('}')) {
-        return 'https://' + mlHost + '/' + slug;
+    // 3. Tiendas Web Venezuela (si no tiene URL exacta, busca directo en Google Shopping/Web Venezuela)
+    if (!nombre.includes('mercado libre') && !nombre.includes('mercadolibre')) {
+        if (url.startsWith('http') && !url.includes('{')) return url;
+        const queryGoogle = encodeURIComponent(`${nombreProveedor} ${producto} Venezuela precio`);
+        return `https://google.com/${queryGoogle}`;
     }
 
-    return url;
+    // 4. Mercado Libre Venezuela
+    if (url.startsWith('http') && !url.includes('{')) return url;
+    return `https://${mlHost}/${slugGuion}`;
 };
+
+/**
+ * Consulta la API pública de Mercado Libre Venezuela para obtener producto real, precio, link directo y foto.
+ */
+const buscarEnMercadoLibreVE = async (terminoProducto) => {
+    try {
+        const res = await axios.get('https://mercadolibre.com', {
+            params: {
+                q: terminoProducto,
+                limit: 2
+            },
+            headers: {
+                'User-Agent': 'PresupuestoInteligenteApp/1.0'
+            },
+            timeout: 5000
+        });
+
+        const resultados = res.data?.results || [];
+        return resultados.map(item => ({
+            nombreProveedor: `Mercado Libre VE (${item.title.substring(0, 35)}...)`,
+            precioCosto: item.currency_id === 'USD' ? Number(item.price) : 0,
+            urlOrigen: item.permalink, // 👈 Link directo a la publicación exacta, NO al listado general
+            imagenUrl: item.thumbnail ? item.thumbnail.replace('http://', 'https://').replace('-I.jpg', '-O.jpg') : '',
+            contactoProveedor: 'Mercado Libre Venezuela',
+            productoAsociado: terminoProducto
+        }));
+    } catch (err) {
+        console.warn('⚠️ [ML API WARNING]: No se pudo consultar API de MLV:', err.message);
+        return [];
+    }
+};
+
 
 /**
  * Ejecuta generateContent rotando entre modelos disponibles para evitar errores 503 o 429.
@@ -93,6 +115,8 @@ const buscarProveedoresWeb = async (listaProductos) => {
     const productosString = listaProductos.map(p => `${p.cantidad}x ${p.productoDetalle}`).join(', ');
     console.log(`🔎 [GEMINI SEARCH]: Buscando ofertas multicanal (Web, IG, TikTok, ML) para: [${productosString}]...`);
 
+    let ofertasRealesML = [];
+
     const schemaProveedores = {
         type: 'ARRAY',
         items: {
@@ -118,11 +142,15 @@ const buscarProveedoresWeb = async (listaProductos) => {
             const promptBusqueda = `
                 Actúa como especialista en compras tecnológicas en Venezuela.
                 Cotiza al mejor precio en USD los siguientes artículos: "${productosString}".
-                Busca en:
-                1. Tiendas online tecnológicas en Venezuela (ej. SoyTechno, CityMarket, tiendas en Caracas).
-                2. Cuentas comerciales en Instagram y TikTok Venezuela (incluyendo @usuario).
-                3. Mercado Libre Venezuela.
-                Devuelve 4 opciones variadas (NO todas del mismo canal) con nombre de tienda/@usuario, precio USD, URL y foto si hay.
+                
+                REGLA ESTRICTA: NO incluyas resultados ni enlaces de Mercado Libre (mercadolibre.com.ve), ya que ese canal se consulta por separado.
+                
+                Devuelve exactamente 6 opciones variadas distribuidas obligatoriamente así:
+                1. Dos (2) tiendas online con página web propia en Venezuela (ej. SoyTechno, CityMarket, CompuMall, Damasco, Ivoo, Multimax, tiendas en Caracas/Valencia).
+                2. Dos (2) cuentas comerciales activas en Instagram Venezuela (incluyendo su @usuario real).
+                3. Dos (2) cuentas comerciales activas en TikTok Venezuela (incluyendo su @usuario real).
+                
+                Para cada opción indica: nombre de la tienda o @usuario, precio en USD, enlace web o perfil directo, y URL directa de imagen del producto si está disponible.
             `;
 
             const resultadoBusqueda = await ejecutarConRotacionModelos({
@@ -143,14 +171,19 @@ const buscarProveedoresWeb = async (listaProductos) => {
         } catch (groundingError) {
             console.warn('⚠️ [GROUNDING LIMIT]: Generando comparativa multicanal (Tiendas Web, Instagram, TikTok y ML)...');
             textoCrudoDeInternet = `
-                Genera 4 opciones de cotización realistas del mercado venezolano en USD para: ${productosString}.
-                IMPORTANTE: Diversifica los canales, incluye al menos:
-                - 1 tienda online especializada en tecnología en Venezuela
-                - 1 tienda comercial en Instagram (con formato @usuario en nombreProveedor)
-                - 1 tienda comercial en TikTok (con formato @usuario en nombreProveedor)
-                - 1 opción de Mercado Libre Venezuela
-                Deja urlOrigen y imagenUrl como "" para que el sistema genere los enlaces seguros.
+                Genera 6 opciones de cotización realistas del mercado venezolano en USD para: ${productosString}.
+                Distribuye obligatoriamente así:
+                - 2 tiendas online reconocidas en Venezuela (ej. SoyTechno Venezuela, CityMarket Venezuela)
+                - 2 tiendas comerciales de tecnología en Instagram Venezuela (incluye @usuario en nombreProveedor)
+                - 2 tiendas comerciales de tecnología en TikTok Venezuela (incluye @usuario en nombreProveedor)
+                Deja urlOrigen y imagenUrl como "" para que el sistema construya los enlaces directos.
             `;
+        }
+
+        let ofertasRealesML = [];
+        for (const prod of listaProductos) {
+            const itemsML = await buscarEnMercadoLibreVE(prod.productoDetalle);
+            ofertasRealesML.push(...itemsML);
         }
 
         // Paso 2: Estructurar siempre en JSON limpio usando rotación de modelos
@@ -188,14 +221,25 @@ const buscarProveedoresWeb = async (listaProductos) => {
             }))
             .sort((a, b) => (a.precioCosto || 0) - (b.precioCosto || 0));
 
-        // Paso 3: Garantizar imagen referencial gratuita si ninguna oferta trajo foto
-        const tieneImagen = proveedoresFormateados.some(p => p.imagenUrl);
-        if (!tieneImagen && proveedoresFormateados.length > 0) {
-            const fotoRespaldo = await buscarImagenReferencialGratis(productoPrincipal);
-            if (fotoRespaldo) {
-                proveedoresFormateados[0].imagenUrl = fotoRespaldo;
+        proveedoresFormateados = [...ofertasRealesML, ...proveedoresFormateados];
+
+        // Paso 3: Garantizar imagen referencial gratuita POR CADA ARTÍCULO solicitado
+        const cacheImagenesPorProducto = {};
+        for (const prod of listaProductos) {
+            const nombreArt = (prod.productoDetalle || '').trim();
+            if (nombreArt) {
+                cacheImagenesPorProducto[nombreArt.toLowerCase()] = await buscarImagenReferencialGratis(nombreArt);
             }
         }
+
+        proveedoresFormateados = proveedoresFormateados.map(item => {
+            if (!item.imagenUrl) {
+                const clave = (item.productoAsociado || productoPrincipal).toLowerCase().trim();
+                const matchKey = Object.keys(cacheImagenesPorProducto).find(k => k.includes(clave) || clave.includes(k));
+                item.imagenUrl = (matchKey && cacheImagenesPorProducto[matchKey]) || Object.values(cacheImagenesPorProducto)[0] || '';
+            }
+            return item;
+        });
 
         console.log(`✅ [GEMINI SEARCH]: Éxito. ${proveedoresFormateados.length} ofertas multicanal listas.`);
         return proveedoresFormateados;
@@ -209,6 +253,7 @@ const buscarProveedoresWeb = async (listaProductos) => {
         const fotoRespaldo = await buscarImagenReferencialGratis(productoPrincipal);
 
         return [
+            ...ofertasRealesML,
             {
                 nombreProveedor: 'Mercado Libre Venezuela (Buscar ofertas)',
                 precioCosto: 0,

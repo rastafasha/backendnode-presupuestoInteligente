@@ -164,11 +164,25 @@ const iniciarSesionUsuario = async (usuarioId) => {
                     const numeroCrudo = contacto.number || msg.from.replace(/@(c\.us|lid)/g, '');
                     const telefonoLimpio = numeroCrudo.replace(/\D/g, '');
 
+
+                    let imagenBase64Entrante = null;
+                    if (msg.hasMedia) {
+                        try {
+                            const media = await msg.downloadMedia();
+                            if (media && media.mimetype && media.mimetype.startsWith('image/')) {
+                                imagenBase64Entrante = media.data; // Base64 puro listo para Roboflow
+                            }
+                        } catch (mediaErr) {
+                            console.warn(`⚠️ [WHATSAPP (${uid})]: No se pudo descargar imagen entrante:`, mediaErr.message);
+                        }
+                    }
+
                     const payloadInicial = {
                         usuarioId: uid,
                         nombreCliente,
                         telefono: telefonoLimpio ? `+${telefonoLimpio}` : undefined,
                         mensajeOriginal: msg.body,
+                        imagenBase64: imagenBase64Entrante,
                         canalEntrada: 'whatsapp',
                         // Dejamos tituloAsunto vacío o dinámico para que cotizacionController use el nombre de Gemini
                         tituloAsunto: nombreValido ? `WhatsApp - ${nombreCliente}` : '',
