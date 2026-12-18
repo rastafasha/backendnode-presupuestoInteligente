@@ -215,15 +215,17 @@ const sincronizarCorreoUsuarioAhora = async (usuarioId) => {
     const passwordPlana = desencriptar(usuario.configCorreo.appPassword);
 
     const client = new ImapFlow({
-        host: hostLimpio,
-        port: usuario.configCorreo.puertoImap || 993,
-        secure: true,
-        auth: {
-            user: usuario.configCorreo.emailOperativo,
-            pass: passwordPlana
-        },
-        logger: false
-    });
+    host: hostLimpio,
+    port: usuario.configCorreo.puertoImap || 993,
+    secure: true,
+    family: 4, // 👈 Fuerza IPv4 para evitar bloqueos de ruta IPv6
+    connectionTimeout: 20000, // 👈 Amplía el tiempo de espera a 20 segundos
+    auth: {
+        user: usuario.configCorreo.emailOperativo,
+        pass: passwordPlana
+    },
+    logger: false
+});
 
     let procesados = 0;
 
